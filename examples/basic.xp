@@ -1,0 +1,34 @@
+// Beginner example: one .xp file, everything in one place.
+//
+// In a consumer project this file is src/main.xp, the
+// package is added with `xpm add json`, and `xpm run`
+// builds it. The stdlib pulses (json_parse, json_stringify)
+// and this package's jsonext_* pulses arrive together
+// through the single ~link below.
+
+~link "json"
+
+pulse main() {
+    atom text = "{\"user\":{\"name\":\"Ada\",\"roles\":[\"admin\",\"dev\"]},\"active\":true}"
+    atom doc = jsonext_parse_or(text, json_object_empty())
+
+    atom name = jsonext_get_path_str_or(doc, "user.name", "unknown")
+    atom role = jsonext_get_path_str_or(doc, "user.roles.0", "none")
+    atom active = jsonext_get_path_bool_or(doc, "active", false)
+    beam f"name: {name}"
+    beam f"first role: {role}"
+    beam f"active: {active}"
+
+    // Pure update: `doc` itself does not change.
+    atom updated = jsonext_set_path(doc, "user.name", json_string("Grace"))
+    probe updated {
+        diverge Option.Some(next) -> {
+            beam json_stringify_pretty(next)
+        }
+        diverge Option.None -> {
+            beam "update failed"
+        }
+    }
+    atom original = jsonext_get_path_str_or(doc, "user.name", "?")
+    beam f"original name still: {original}"
+}

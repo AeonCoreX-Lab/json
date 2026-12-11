@@ -1,0 +1,178 @@
+// merge.xh -- deep merge, RFC 7396 merge-patch, and key diffing
+// for stdlib `Json` values. Part of the `json` package; see
+// lib.xh for the package overview and naming rules.
+//
+// All pulses are pure: inputs are never modified, results are
+// new values (the language's container value semantics).
+
+~link "json"
+~link "string"
+~link "collections"
+
+// Deep merge: when both sides are objects their entries merge
+// key by key (recursing into values that are objects on both
+// sides); in every other case `b` wins wholesale -- arrays and
+// scalars from `b` replace, they are never concatenated or
+// merged element-wise. A `null` in `b` is an ordinary value
+// here (it overwrites); use jsonext_merge_patch for the
+// null-deletes convention.
+pulse jsonext_merge(a: ref Json, b: ref Json) -> Json {
+    if json_is_object(a) && json_is_object(b) {
+        shadow out: Json = a
+        atom keys = jsonextx_keys_or_empty(b)
+        shadow i = 0
+        while i < keys.len() {
+            atom k = keys.get(i)
+            atom bv = jsonextx_get_or_null(b, k)
+            if json_has(out, k) {
+                atom av = jsonextx_get_or_null(out, k)
+                out = jsonextx_set_or(out, k, jsonext_merge(av, bv))
+            } else {
+                out = jsonextx_set_or(out, k, bv)
+            }
+            i += 1
+        }
+        return out
+    }
+    return b
+}
+
+// Shallow merge: top-level object entries of `b` overwrite
+// those of `a` without recursing. When either side is not an
+// object, `b` wins wholesale (same rule as jsonext_merge).
+pulse jsonext_merge_shallow(a: ref Json, b: ref Json) -> Json {
+    if json_is_object(a) && json_is_object(b) {
+        shadow out: Json = a
+        atom keys = jsonextx_keys_or_empty(b)
+        shadow i = 0
+        while i < keys.len() {
+            atom k = keys.get(i)
+            out = jsonextx_set_or(out, k, jsonextx_get_or_null(b, k))
+            i += 1
+        }
+        return out
+    }
+    return b
+}
+
+// RFC 7396 JSON Merge Patch: apply `patch` to `target`.
+//   * A non-object patch replaces the target entirely.
+//   * An object patch merges key by key; a `null` patch value
+//     DELETES that key from the result.
+//   * A non-object target is treated as an empty object when
+//     the patch is an object.
+pulse jsonext_merge_patch(target: ref Json, patch: ref Json) -> Json {
+    if !json_is_object(patch) {
+        return patch
+    }
+    shadow out: Json = json_object_empty()
+    if json_is_object(target) {
+        out = target
+    }
+    atom keys = jsonextx_keys_or_empty(patch)
+    shadow i = 0
+    while i < keys.len() {
+        atom k = keys.get(i)
+        atom pv = jsonextx_get_or_null(patch, k)
+        if json_is_null(pv) {
+            out = jsonextx_remove_key(out, k)
+        } else {
+            atom tv = jsonextx_get_or_null(out, k)
+            out = jsonextx_set_or(out, k, jsonext_merge_patch(tv, pv))
+        }
+        i += 1
+    }
+    return out
+}
+
+// Top-level keys whose presence or value differs between two
+// objects, sorted. Empty when the objects are deeply equal.
+// When either side is not an object the result is empty --
+// this is a key diff, not a general value diff; compare
+// non-objects with the stdlib `json_equal`.
+pulse jsonext_diff_keys(a: ref Json, b: ref Json) -> Vec<str> {
+    atom out: Vec<str> = spawn Vec<str> { }
+    if !json_is_object(a) || !json_is_object(b) {
+        return out
+    }
+    atom ka = jsonextx_keys_or_empty(a)
+    shadow i = 0
+    while i < ka.len() {
+        atom k = ka.get(i)
+        if !json_has(b, k) {
+            out.push(k)
+        } elif !json_equal(jsonextx_get_or_null(a, k), jsonextx_get_or_null(b, k)) {
+            out.push(k)
+        }
+        i += 1
+    }
+    atom kb = jsonextx_keys_or_empty(b)
+    shadow j = 0
+    while j < kb.len() {
+        atom k2 = kb.get(j)
+        if !json_has(a, k2) {
+            out.push(k2)
+        }
+        j += 1
+    }
+    return vec_sorted(out)
+}
+
+// ------------------------------------------------------------ private helpers
+// Names starting `jsonextx_` are private to this package.
+
+pulse jsonextx_keys_or_empty(v: ref Json) -> Vec<str> {
+    atom ks = json_keys(v)
+    probe ks {
+        diverge Option.Some(kv) -> { return kv }
+        diverge Option.None -> {
+            atom empty: Vec<str> = spawn Vec<str> { }
+            return empty
+        }
+    }
+    atom empty2: Vec<str> = spawn Vec<str> { }
+    return empty2
+}
+
+pulse jsonextx_get_or_null(v: ref Json, key: str) -> Json {
+    atom got = json_get(v, key)
+    probe got {
+        diverge Option.Some(child) -> { return child }
+        diverge Option.None -> { return Json.Null }
+    }
+    return Json.Null
+}
+
+// json_set that cannot fail here: `obj` is known to be an
+// object at every call site, so the None case returns `obj`
+// unchanged rather than inventing a value.
+pulse jsonextx_set_or(obj: ref Json, key: str, value: ref Json) -> Json {
+    atom set = json_set(obj, key, value)
+    probe set {
+        diverge Option.Some(next) -> { return next }
+        diverge Option.None -> { return obj }
+    }
+    return obj
+}
+
+pulse jsonextx_remove_key(obj: ref Json, key: str) -> Json {
+    probe obj {
+        diverge Json.Obj(fields) -> { return jsonextx_obj_without(fields, key) }
+    }
+    return obj
+}
+
+pulse jsonextx_obj_without(fields: ref Map<str, Json>, key: str) -> Json {
+    atom out: Map<str, Json> = spawn Map<str, Json> { }
+    atom ks = fields.keys()
+    shadow i = 0
+    while i < ks.len() {
+        atom k = ks.get(i)
+        if k != key {
+            atom val = fields.get(k)
+            out.set(k, val)
+        }
+        i += 1
+    }
+    return Json.Obj(out)
+}

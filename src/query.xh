@@ -1,0 +1,178 @@
+// query.xh -- inspection helpers over stdlib `Json` values:
+// search, flattening, size, and scalar conversion.
+// Part of the `json` package; see lib.xh for the overview.
+
+~link "json"
+~link "string"
+~link "collections"
+
+// Some(int) when `v` is a number with an integral value that
+// fits in an `int`; None for non-numbers, fractions, NaN, and
+// magnitudes beyond the int range.
+pulse jsonext_to_int(v: ref Json) -> Option<int> {
+    atom num = json_as_number(v)
+    probe num {
+        diverge Option.Some(x) -> {
+            if x != x { return Option.None }
+            if x < -9223372036854775808.0 || x >= 9223372036854775808.0 {
+                return Option.None
+            }
+            atom i = cast(x, int)
+            if cast(i, float) == x {
+                return Option.Some(i)
+            }
+            return Option.None
+        }
+        diverge Option.None -> { return Option.None }
+    }
+    return Option.None
+}
+
+// True for null, "", [], and {}. Numbers and booleans are
+// never "empty" (0 and false are values, not absence).
+pulse jsonext_is_empty(v: ref Json) -> bool {
+    if json_is_null(v) { return true }
+    atom s = json_as_string(v)
+    probe s {
+        diverge Option.Some(text) -> { return text == "" }
+        diverge Option.None -> { }
+    }
+    atom len = json_len(v)
+    probe len {
+        diverge Option.Some(n) -> { return n == 0 }
+        diverge Option.None -> { return false }
+    }
+    return false
+}
+
+// Child values in a deterministic order: array elements in
+// index order, object values in sorted-key order. Scalars
+// have no children and yield an empty Vec.
+pulse jsonext_values(v: ref Json) -> Vec<Json> {
+    atom out: Vec<Json> = spawn Vec<Json> { }
+    if json_is_array(v) {
+        atom len = json_len(v)
+        shadow n = 0
+        probe len {
+            diverge Option.Some(l) -> { n = l }
+            diverge Option.None -> { n = 0 }
+        }
+        shadow i = 0
+        while i < n {
+            out.push(jsonextx_at_or_null(v, i))
+            i += 1
+        }
+        return out
+    }
+    if json_is_object(v) {
+        atom keys = jsonextx_keys_or_empty(v)
+        shadow j = 0
+        while j < keys.len() {
+            out.push(jsonextx_get_or_null(v, keys.get(j)))
+            j += 1
+        }
+        return out
+    }
+    return out
+}
+
+// Object keys, sorted; empty Vec for non-objects. (The
+// stdlib `json_keys` returns Option -- this is the
+// iterate-without-probing form.)
+pulse jsonext_keys(v: ref Json) -> Vec<str> {
+    return jsonextx_keys_or_empty(v)
+}
+
+// First value stored under `key` anywhere in the tree
+// (depth-first; object keys visited in sorted order, so the
+// result is deterministic). None when the key occurs nowhere.
+pulse jsonext_find_key(v: ref Json, key: str) -> Option<Json> {
+    if json_is_object(v) {
+        if json_has(v, key) {
+            return Option.Some(jsonextx_get_or_null(v, key))
+        }
+        atom keys = jsonextx_keys_or_empty(v)
+        shadow i = 0
+        while i < keys.len() {
+            atom found = jsonext_find_key(jsonextx_get_or_null(v, keys.get(i)), key)
+            probe found {
+                diverge Option.Some(hit) -> { return Option.Some(hit) }
+                diverge Option.None -> { }
+            }
+            i += 1
+        }
+        return Option.None
+    }
+    if json_is_array(v) {
+        atom items = jsonext_values(v)
+        shadow j = 0
+        while j < items.len() {
+            atom el = items.get(j)
+            atom found2 = jsonext_find_key(el, key)
+            probe found2 {
+                diverge Option.Some(hit2) -> { return Option.Some(hit2) }
+                diverge Option.None -> { }
+            }
+            j += 1
+        }
+        return Option.None
+    }
+    return Option.None
+}
+
+// Deeply flattened array elements: nested arrays are opened
+// recursively, every non-array leaf is kept in order. None
+// when `v` is not an array.
+pulse jsonext_flatten(v: ref Json) -> Option<Vec<Json>> {
+    if !json_is_array(v) {
+        return Option.None
+    }
+    atom out: Vec<Json> = spawn Vec<Json> { }
+    jsonextx_flatten_into(v, out)
+    return Option.Some(out)
+}
+
+pulse jsonextx_flatten_into(v: ref Json, out: mut_ref Vec<Json>) {
+    atom items = jsonext_values(v)
+    shadow i = 0
+    while i < items.len() {
+        atom el = items.get(i)
+        if json_is_array(el) {
+            jsonextx_flatten_into(el, out)
+        } else {
+            out.push(el)
+        }
+        i += 1
+    }
+}
+
+// Nesting depth: scalars are 0, an empty container is 1, and
+// each nested container level adds one.
+pulse jsonext_depth(v: ref Json) -> int {
+    if json_is_array(v) || json_is_object(v) {
+        atom items = jsonext_values(v)
+        shadow best = 0
+        shadow i = 0
+        while i < items.len() {
+            atom el = items.get(i)
+            atom d = jsonext_depth(el)
+            if d > best { best = d }
+            i += 1
+        }
+        return best + 1
+    }
+    return 0
+}
+
+// Total node count: the value itself plus every descendant.
+pulse jsonext_count_nodes(v: ref Json) -> int {
+    shadow total = 1
+    atom items = jsonext_values(v)
+    shadow i = 0
+    while i < items.len() {
+        atom el = items.get(i)
+        total += jsonext_count_nodes(el)
+        i += 1
+    }
+    return total
+}

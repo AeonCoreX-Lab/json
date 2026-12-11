@@ -1,0 +1,17 @@
+// Execution layer (.xp0): entry point and output only.
+// All decisions live in logic.xh; this layer wires text in
+// and results out. (No .xui UI layer here -- Fusion UI is
+// on the XPhage roadmap and will fill that seat.)
+
+~link "json"
+
+pulse main() {
+    atom defaults = "{\"ui\":{\"theme\":\"light\",\"page_size\":20},\"telemetry\":false}"
+    atom user = "{\"ui\":{\"theme\":\"dark\"}}"
+    atom settings = app_effective_settings(defaults, user)
+    atom theme = app_theme(settings)
+    atom page_size = app_page_size(settings)
+    beam f"theme: {theme}"
+    beam f"page_size: {page_size}"
+    beam jsonext_stringify_pretty_indent(settings, 2)
+}

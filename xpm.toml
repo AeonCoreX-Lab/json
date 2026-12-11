@@ -1,0 +1,26 @@
+# json -- an official AeonCoreX-Lab package for XPhage.
+# Path access, deep merge / RFC 7396 merge-patch, and query
+# helpers extending the standard library's Json type.
+
+[package]
+name        = "json"
+version     = "0.1.0"
+description = "Path access, deep merge, merge-patch and query helpers extending the XPhage standard library Json type"
+authors     = ["AeonCoreX"]
+license     = "AGPL-3.0"
+edition     = "2025"
+repository  = "https://github.com/AeonCoreX-Lab/json"
+homepage    = "https://github.com/AeonCoreX-Lab/json"
+keywords    = ["json", "path", "merge", "patch", "query", "data"]
+publisher   = "AeonCoreX-Lab"
+xphage_min  = "0.1.0"
+
+[lib]
+path = "src/lib.xh"
+
+[docs]
+path  = "docs/"
+pages = [
+    { title = "Getting Started", file = "getting-started.md", order = 1 },
+    { title = "API Reference",   file = "api.md",             order = 2 },
+]

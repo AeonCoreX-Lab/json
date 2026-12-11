@@ -1,0 +1,176 @@
+// json -- path access, merge/patch, and query helpers for
+// JSON in XPhage. An official AeonCoreX-Lab package.
+//
+//     ~link "json"
+//
+// Relationship to the standard library -- read this first
+//   XPhage already ships a complete JSON module in its
+//   standard library, also reached with `~link "json"`: the
+//   `Json` type, `json_parse`, `json_stringify`,
+//   `json_stringify_pretty`, constructors, accessors, and
+//   `json_equal`. This package does NOT reimplement any of
+//   that. It extends the stdlib type with the operations
+//   programs reach for next: dotted/bracket paths, deep
+//   merge and RFC 7396 merge-patch, recursive search,
+//   flattening, and text-level conveniences.
+//
+// Naming (why `jsonext_`?)
+//   The package is named `json` and the consumer writes
+//   `~link "json"`, which brings in BOTH the stdlib module
+//   and this package. Stdlib pulses keep their `json_`
+//   prefix; every pulse this package adds uses `jsonext_`
+//   so the two surfaces can never collide, and a call site
+//   always shows which layer it is using. Private helpers
+//   use `jsonextx_`.
+//
+// Layout (modular architecture)
+//   src/merge.xh  deep/shallow merge, merge-patch, key diff
+//   src/path.xh   path get/set/remove + typed getters
+//   src/query.xh  find/flatten/depth/count/conversion
+//   src/lib.xh    this file: text conveniences + pretty
+//                 printing with a chosen indent width
+//   XPM merges a package's src/*.xh in sorted order with the
+//   [lib] entry (this file) last, so each module may use the
+//   ones before it. All modules are logic-layer (.xh): no
+//   entry point, no I/O, no globals -- pure pulses over the
+//   stdlib `Json` value type.
+//
+// Semantics shared by the whole package
+//   * Pure/value semantics: inputs are never modified;
+//     "set"/"remove"/"merge" return new values.
+//   * Failure is Option/Result, never a panic and never a
+//     silent default (the explicit `_or` forms are the only
+//     defaulting pulses, and they say so in their names).
+//   * Object key order is the stdlib's: sorted on output,
+//     duplicate parsed keys last-wins. Numbers are floats
+//     with the stdlib's formatting rules (see the stdlib
+//     json module header for the exact contract).
+//   * No closures are used or needed; recursion does the
+//     tree walking.
+
+~link "json"
+~link "string"
+~link "collections"
+
+// ------------------------------------------------------------ text conveniences
+
+// True when `text` is one complete JSON document.
+pulse jsonext_is_valid(text: str) -> bool {
+    atom r = json_parse(text)
+    probe r {
+        diverge Result.Ok(v) -> { return true }
+        diverge Result.Err(e) -> { return false }
+    }
+    return false
+}
+
+// The parse error as "byte <position>: <message>", or None
+// when the text parses. For diagnostics; programmatic
+// handling should use the stdlib `json_parse` Result.
+pulse jsonext_parse_error(text: str) -> Option<str> {
+    atom r = json_parse(text)
+    probe r {
+        diverge Result.Ok(v) -> { return Option.None }
+        diverge Result.Err(e) -> {
+            return Option.Some(f"byte {e.position}: {e.message}")
+        }
+    }
+    return Option.None
+}
+
+// Parse, or yield `fallback` on any error. The fallback is
+// returned as-is; this pulse never panics on bad input.
+pulse jsonext_parse_or(text: str, fallback: ref Json) -> Json {
+    atom r = json_parse(text)
+    probe r {
+        diverge Result.Ok(v) -> { return v }
+        diverge Result.Err(e) -> { return fallback }
+    }
+    return fallback
+}
+
+// Parse then re-emit compactly (sorted keys, no spaces).
+// None when the input is not valid JSON.
+pulse jsonext_compact(text: str) -> Option<str> {
+    atom r = json_parse(text)
+    probe r {
+        diverge Result.Ok(v) -> { return Option.Some(json_stringify(v)) }
+        diverge Result.Err(e) -> { return Option.None }
+    }
+    return Option.None
+}
+
+// Parse then re-emit pretty-printed (two-space indent, the
+// stdlib layout). None when the input is not valid JSON.
+pulse jsonext_pretty_text(text: str) -> Option<str> {
+    atom r = json_parse(text)
+    probe r {
+        diverge Result.Ok(v) -> { return Option.Some(json_stringify_pretty(v)) }
+        diverge Result.Err(e) -> { return Option.None }
+    }
+    return Option.None
+}
+
+// Deep equality of two JSON texts: true only when both
+// parse and the values are `json_equal` (so key order and
+// whitespace do not matter, array order does).
+pulse jsonext_equal_text(a: str, b: str) -> bool {
+    atom ra = json_parse(a)
+    atom rb = json_parse(b)
+    probe ra {
+        diverge Result.Ok(va) -> {
+            probe rb {
+                diverge Result.Ok(vb) -> { return json_equal(va, vb) }
+                diverge Result.Err(eb) -> { return false }
+            }
+        }
+        diverge Result.Err(ea) -> { return false }
+    }
+    return false
+}
+
+// ------------------------------------------------------------ pretty printing
+
+// Pretty-print with `width` spaces per nesting level
+// (clamped to 0..8; width 0 still breaks lines, with no
+// indentation). Sorted keys, one element per line, empty
+// containers as [] / {} -- the stdlib layout at any width.
+// For the standard two-space form prefer the stdlib
+// `json_stringify_pretty`.
+pulse jsonext_stringify_pretty_indent(v: ref Json, width: int) -> str {
+    shadow w = width
+    if w < 0 { w = 0 }
+    if w > 8 { w = 8 }
+    return jsonextx_pretty(v, w, 0)
+}
+
+pulse jsonextx_pretty(v: ref Json, width: int, depth: int) -> str {
+    if json_is_array(v) {
+        atom items = jsonext_values(v)
+        if items.len() == 0 { return "[]" }
+        shadow out = "[\n"
+        shadow i = 0
+        while i < items.len() {
+            if i > 0 { out = out + ",\n" }
+            atom el = items.get(i)
+            out = out + str_repeat(" ", width * (depth + 1)) + jsonextx_pretty(el, width, depth + 1)
+            i += 1
+        }
+        return out + "\n" + str_repeat(" ", width * depth) + "]"
+    }
+    if json_is_object(v) {
+        atom keys = jsonextx_keys_or_empty(v)
+        if keys.len() == 0 { return "{}" }
+        shadow out2 = "{\n"
+        shadow j = 0
+        while j < keys.len() {
+            if j > 0 { out2 = out2 + ",\n" }
+            atom k = keys.get(j)
+            atom child = jsonextx_get_or_null(v, k)
+            out2 = out2 + str_repeat(" ", width * (depth + 1)) + json_stringify(json_string(k)) + ": " + jsonextx_pretty(child, width, depth + 1)
+            j += 1
+        }
+        return out2 + "\n" + str_repeat(" ", width * depth) + "}"
+    }
+    return json_stringify(v)
+}

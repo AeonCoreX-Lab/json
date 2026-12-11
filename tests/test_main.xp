@@ -1,0 +1,188 @@
+// Value-checked tests for the json package. Every check
+// compares an actual computed value; failures print and the
+// process exits non-zero. Run via tests/run_tests.sh.
+
+~link "json"
+
+forge Tally {
+    total: int
+    failed: int
+}
+
+pulse check(t: mut_ref Tally, cond: bool, label: str) {
+    t.total += 1
+    if !cond {
+        t.failed += 1
+        beam f"FAIL: {label}"
+    }
+}
+
+pulse check_str(t: mut_ref Tally, got: str, want: str, label: str) {
+    t.total += 1
+    if got != want {
+        t.failed += 1
+        beam f"FAIL: {label}: got [{got}] want [{want}]"
+    }
+}
+
+pulse must_parse(text: str) -> Json {
+    atom r = json_parse(text)
+    probe r {
+        diverge Result.Ok(v) -> { return v }
+        diverge Result.Err(e) -> { return Json.Null }
+    }
+    return Json.Null
+}
+
+pulse opt_json_str(o: Option<Json>) -> str {
+    probe o {
+        diverge Option.Some(v) -> { return json_stringify(v) }
+        diverge Option.None -> { return "<none>" }
+    }
+    return "<none>"
+}
+
+pulse main() -> int {
+    atom t = spawn Tally { total: 0, failed: 0 }
+    atom doc = must_parse("{\"name\":\"Ada\",\"age\":36,\"tags\":[\"x\",\"y\"],\"addr\":{\"city\":\"Paris\",\"zip\":\"75001\"},\"active\":true,\"score\":9.5,\"misc\":null,\"a.b\":{\"c\":7}}")
+
+    // ---- path get
+    check_str(t, opt_json_str(jsonext_get_path(doc, "")), json_stringify(doc), "empty path is root")
+    check_str(t, opt_json_str(jsonext_get_path(doc, "addr.city")), "\"Paris\"", "dotted path")
+    check_str(t, opt_json_str(jsonext_get_path(doc, "tags.1")), "\"y\"", "numeric segment indexes array")
+    check_str(t, opt_json_str(jsonext_get_path(doc, "tags[0]")), "\"x\"", "bracket index")
+    check_str(t, opt_json_str(jsonext_get_path(doc, "[\"a.b\"].c")), "7", "quoted bracket key with dot")
+    check_str(t, opt_json_str(jsonext_get_path(doc, "addr.missing")), "<none>", "missing key is None")
+    check_str(t, opt_json_str(jsonext_get_path(doc, "tags.9")), "<none>", "index out of range is None")
+    check_str(t, opt_json_str(jsonext_get_path(doc, "name.first")), "<none>", "scalar blocks path")
+    check_str(t, opt_json_str(jsonext_get_path(doc, "addr[0]")), "<none>", "bracket index on object is None")
+    check_str(t, opt_json_str(jsonext_get_path(doc, "a..b")), "<none>", "malformed path is None")
+    check_str(t, opt_json_str(jsonext_get_path(doc, ".a")), "<none>", "leading dot is None")
+    check_str(t, opt_json_str(jsonext_get_path(doc, "a.")), "<none>", "trailing dot is None")
+    check(t, jsonext_has_path(doc, "misc"), "has_path sees null value")
+    check(t, !jsonext_has_path(doc, "nope"), "has_path missing")
+
+    // ---- typed getters
+    check_str(t, jsonext_get_path_str_or(doc, "addr.city", "?"), "Paris", "typed str")
+    check_str(t, jsonext_get_path_str_or(doc, "age", "?"), "?", "typed str wrong kind falls back")
+    check(t, jsonext_get_path_int_or(doc, "age", -1) == 36, "typed int")
+    check(t, jsonext_get_path_int_or(doc, "score", -1) == -1, "typed int rejects fraction")
+    check(t, jsonext_get_path_bool_or(doc, "active", false), "typed bool")
+
+    // ---- set_path (pure: original unchanged)
+    atom updated = jsonext_set_path(doc, "addr.city", json_string("Lyon"))
+    check_str(t, opt_json_str(updated), "{\"a.b\":{\"c\":7},\"active\":true,\"addr\":{\"city\":\"Lyon\",\"zip\":\"75001\"},\"age\":36,\"misc\":null,\"name\":\"Ada\",\"score\":9.5,\"tags\":[\"x\",\"y\"]}", "set_path replaces nested")
+    check_str(t, jsonext_get_path_str_or(doc, "addr.city", "?"), "Paris", "set_path leaves original unchanged")
+    atom grown = jsonext_set_path(doc, "server.tls.enabled", json_bool(true))
+    check_str(t, opt_json_str(jsonext_get_path(must_opt(grown), "server.tls")), "{\"enabled\":true}", "set_path creates intermediate objects")
+    atom appended = jsonext_set_path(doc, "tags.2", json_string("z"))
+    check_str(t, opt_json_str(jsonext_get_path(must_opt(appended), "tags")), "[\"x\",\"y\",\"z\"]", "set_path appends at length")
+    check_str(t, opt_json_str(jsonext_set_path(doc, "tags.5", json_string("z"))), "<none>", "set_path past end is None")
+    check_str(t, opt_json_str(jsonext_set_path(doc, "name.first", json_string("A"))), "<none>", "set_path through scalar is None")
+    atom from_null = jsonext_set_path(Json.Null, "a.0", json_number(1.0))
+    check_str(t, opt_json_str(from_null), "{\"a\":[1]}", "set_path builds from null root")
+    atom replaced_root = jsonext_set_path(doc, "", json_number(3.0))
+    check_str(t, opt_json_str(replaced_root), "3", "set_path empty path replaces root")
+
+    // ---- remove_path
+    atom removed = jsonext_remove_path(doc, "addr.zip")
+    check(t, !jsonext_has_path(must_opt(removed), "addr.zip"), "remove_path deletes key")
+    check(t, jsonext_has_path(doc, "addr.zip"), "remove_path leaves original unchanged")
+    atom shifted = jsonext_remove_path(doc, "tags.0")
+    check_str(t, opt_json_str(jsonext_get_path(must_opt(shifted), "tags")), "[\"y\"]", "remove_path shifts array")
+    check_str(t, opt_json_str(jsonext_remove_path(doc, "")), "<none>", "remove root is None")
+    check_str(t, opt_json_str(jsonext_remove_path(doc, "nope")), "<none>", "remove missing is None")
+
+    // ---- merge / merge-patch / diff
+    atom base = must_parse("{\"a\":{\"x\":1,\"y\":2},\"b\":[1,2],\"c\":\"keep\"}")
+    atom over = must_parse("{\"a\":{\"y\":3,\"z\":4},\"b\":[9]}")
+    check_str(t, json_stringify(jsonext_merge(base, over)), "{\"a\":{\"x\":1,\"y\":3,\"z\":4},\"b\":[9],\"c\":\"keep\"}", "deep merge")
+    check_str(t, json_stringify(jsonext_merge_shallow(base, over)), "{\"a\":{\"y\":3,\"z\":4},\"b\":[9],\"c\":\"keep\"}", "shallow merge replaces nested")
+    check_str(t, json_stringify(jsonext_merge(base, json_number(5.0))), "5", "merge non-object b wins")
+    atom patch = must_parse("{\"a\":{\"x\":null,\"w\":8},\"c\":null}")
+    check_str(t, json_stringify(jsonext_merge_patch(base, patch)), "{\"a\":{\"w\":8,\"y\":2},\"b\":[1,2]}", "merge-patch null deletes (RFC 7396)")
+    check_str(t, json_stringify(jsonext_merge_patch(base, json_string("x"))), "\"x\"", "merge-patch scalar replaces")
+    atom diff = jsonext_diff_keys(base, over)
+    check(t, diff.len() == 3 && diff.get(0) == "a" && diff.get(1) == "b" && diff.get(2) == "c", "diff_keys sorted differing keys")
+    atom no_diff = jsonext_diff_keys(base, base)
+    check(t, no_diff.len() == 0, "diff_keys equal is empty")
+
+    // ---- query
+    check_str(t, opt_json_str(jsonext_find_key(doc, "zip")), "\"75001\"", "find_key recursive")
+    check_str(t, opt_json_str(jsonext_find_key(doc, "absent")), "<none>", "find_key missing")
+    atom nested = must_parse("[[1,[2,3]],4,[]]")
+    atom flat = jsonext_flatten(nested)
+    probe flat {
+        diverge Option.Some(items) -> {
+            check(t, json_vec_len(items) == 4, "flatten count")
+            atom third = json_vec_at(items, 2)
+            check_str(t, json_stringify(third), "3", "flatten order")
+        }
+        diverge Option.None -> { check(t, false, "flatten should succeed") }
+    }
+    probe jsonext_flatten(doc) {
+        diverge Option.Some(items2) -> { check(t, false, "flatten object is None") }
+        diverge Option.None -> { check(t, true, "flatten object is None") }
+    }
+    check(t, jsonext_depth(doc) == 2, "depth of doc")
+    check(t, jsonext_depth(must_parse("{\"a\":{\"b\":[1]}}")) == 3, "depth nested")
+    check(t, jsonext_depth(json_number(1.0)) == 0, "depth of scalar")
+    check(t, jsonext_depth(must_parse("[]")) == 1, "depth of empty array")
+    check(t, jsonext_count_nodes(must_parse("{\"a\":[1,2]}")) == 4, "count_nodes")
+    check(t, jsonext_is_empty(Json.Null) && jsonext_is_empty(json_string("")) && jsonext_is_empty(must_parse("{}")), "is_empty true cases")
+    check(t, !jsonext_is_empty(json_number(0.0)) && !jsonext_is_empty(json_bool(false)), "is_empty false cases")
+    atom vals = jsonext_values(must_parse("{\"b\":2,\"a\":1}"))
+    check(t, vals.len() == 2, "values count")
+    atom first_val = vals.get(0)
+    check_str(t, json_stringify(first_val), "1", "values in sorted-key order")
+    atom keys = jsonext_keys(doc)
+    check(t, keys.len() == 8 && keys.get(0) == "a.b", "keys sorted")
+    probe jsonext_to_int(json_number(42.0)) {
+        diverge Option.Some(n) -> { check(t, n == 42, "to_int integral") }
+        diverge Option.None -> { check(t, false, "to_int integral") }
+    }
+    probe jsonext_to_int(json_number(4.5)) {
+        diverge Option.Some(n2) -> { check(t, false, "to_int fraction is None") }
+        diverge Option.None -> { check(t, true, "to_int fraction is None") }
+    }
+
+    // ---- text conveniences
+    check(t, jsonext_is_valid("{\"a\":1}"), "is_valid true")
+    check(t, !jsonext_is_valid("{\"a\":}"), "is_valid false")
+    check(t, !jsonext_is_valid("{\"a\":1} extra"), "is_valid trailing junk")
+    probe jsonext_parse_error("[1,") {
+        diverge Option.Some(msg) -> { check(t, str_contains(msg, "byte"), "parse_error format") }
+        diverge Option.None -> { check(t, false, "parse_error present") }
+    }
+    check_str(t, json_stringify(jsonext_parse_or("not json", json_string("fallback"))), "\"fallback\"", "parse_or fallback")
+    probe jsonext_compact("{ \"b\" : 2, \"a\" : 1 }") {
+        diverge Option.Some(text) -> { check_str(t, text, "{\"a\":1,\"b\":2}", "compact sorts keys") }
+        diverge Option.None -> { check(t, false, "compact succeeds") }
+    }
+    check(t, jsonext_equal_text("{\"a\":1,\"b\":2}", "{ \"b\" : 2, \"a\" : 1 }"), "equal_text ignores order/space")
+    check(t, !jsonext_equal_text("[1,2]", "[2,1]"), "equal_text array order matters")
+    check(t, !jsonext_equal_text("nope", "nope"), "equal_text invalid is false")
+
+    // ---- pretty indent
+    atom small = must_parse("{\"a\":[1,2]}")
+    check_str(t, jsonext_stringify_pretty_indent(small, 4), "{\n    \"a\": [\n        1,\n        2\n    ]\n}", "pretty indent 4")
+    check_str(t, jsonext_stringify_pretty_indent(small, 2), json_stringify_pretty(small), "pretty indent 2 matches stdlib")
+    check_str(t, jsonext_stringify_pretty_indent(must_parse("{\"a\":{}}"), 2), "{\n  \"a\": {}\n}", "pretty empty object")
+
+    beam f"json tests: {t.total} checks, {t.failed} failures"
+    if t.failed > 0 {
+        return 1
+    }
+    return 0
+}
+
+pulse must_opt(o: Option<Json>) -> Json {
+    probe o {
+        diverge Option.Some(v) -> { return v }
+        diverge Option.None -> { return Json.Null }
+    }
+    return Json.Null
+}
+
+pulse json_vec_len(items: ref Vec<Json>) -> int { return items.len() }
+pulse json_vec_at(items: ref Vec<Json>, i: int) -> Json { return items.get(i) }

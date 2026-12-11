@@ -1,0 +1,474 @@
+// path.xh -- path access into stdlib `Json` values.
+// Part of the `json` package; see lib.xh for the overview.
+//
+// Path grammar (a small, predictable subset -- not JSONPath):
+//   path    := ""                       (the root value itself)
+//            | segment (("." name) | bracket)*
+//   segment := name | bracket
+//   name    := one or more bytes other than '.' and '['
+//   bracket := "[" digits "]"           (array index, >= 0)
+//            | "[\"" ... "\"]"          (object key; \" and \\
+//                                        are the only escapes)
+// Examples: "addr.city", "tags.0", "tags[0]", "a[\"b.c\"]",
+// "[0].name". A bare numeric name ("tags.0") indexes an array
+// and also matches an object key "0" -- the container decides.
+// Keys containing '.' or '[' need the quoted-bracket form.
+//
+// Every pulse returns Option: a malformed path, a missing key,
+// an out-of-range index, or a container/scalar mismatch is
+// Option.None, never a panic and never a silent default.
+
+~link "json"
+~link "string"
+~link "collections"
+
+// A parsed path: parallel name/index flags. Private shape.
+forge JsonextPath {
+    names: Vec<str>
+    is_index: Vec<bool>
+}
+
+// The value at `path`, or None (see grammar above). The empty
+// path returns the root value itself.
+pulse jsonext_get_path(v: ref Json, path: str) -> Option<Json> {
+    atom parsed = jsonextx_parse_path(path)
+    probe parsed {
+        diverge Option.Some(segs) -> { return jsonextx_get_at(v, segs, 0) }
+        diverge Option.None -> { return Option.None }
+    }
+    return Option.None
+}
+
+pulse jsonext_has_path(v: ref Json, path: str) -> bool {
+    atom got = jsonext_get_path(v, path)
+    probe got {
+        diverge Option.Some(child) -> { return true }
+        diverge Option.None -> { return false }
+    }
+    return false
+}
+
+// Typed path getters: None when the path does not resolve OR
+// the value there has a different JSON kind.
+pulse jsonext_get_path_str(v: ref Json, path: str) -> Option<str> {
+    atom got = jsonext_get_path(v, path)
+    probe got {
+        diverge Option.Some(child) -> { return json_as_string(child) }
+        diverge Option.None -> { return Option.None }
+    }
+    return Option.None
+}
+
+pulse jsonext_get_path_bool(v: ref Json, path: str) -> Option<bool> {
+    atom got = jsonext_get_path(v, path)
+    probe got {
+        diverge Option.Some(child) -> { return json_as_bool(child) }
+        diverge Option.None -> { return Option.None }
+    }
+    return Option.None
+}
+
+pulse jsonext_get_path_float(v: ref Json, path: str) -> Option<float> {
+    atom got = jsonext_get_path(v, path)
+    probe got {
+        diverge Option.Some(child) -> { return json_as_number(child) }
+        diverge Option.None -> { return Option.None }
+    }
+    return Option.None
+}
+
+// Integer view: Some only when the number is integral and
+// fits in an `int` (JSON numbers are floats in the stdlib).
+pulse jsonext_get_path_int(v: ref Json, path: str) -> Option<int> {
+    atom got = jsonext_get_path(v, path)
+    probe got {
+        diverge Option.Some(child) -> { return jsonext_to_int(child) }
+        diverge Option.None -> { return Option.None }
+    }
+    return Option.None
+}
+
+// Fallback forms, for configuration-style reads where a
+// default is the honest answer.
+pulse jsonext_get_path_str_or(v: ref Json, path: str, fallback: str) -> str {
+    atom got = jsonext_get_path_str(v, path)
+    probe got {
+        diverge Option.Some(s) -> { return s }
+        diverge Option.None -> { return fallback }
+    }
+    return fallback
+}
+
+pulse jsonext_get_path_int_or(v: ref Json, path: str, fallback: int) -> int {
+    atom got = jsonext_get_path_int(v, path)
+    probe got {
+        diverge Option.Some(n) -> { return n }
+        diverge Option.None -> { return fallback }
+    }
+    return fallback
+}
+
+pulse jsonext_get_path_bool_or(v: ref Json, path: str, fallback: bool) -> bool {
+    atom got = jsonext_get_path_bool(v, path)
+    probe got {
+        diverge Option.Some(b) -> { return b }
+        diverge Option.None -> { return fallback }
+    }
+    return fallback
+}
+
+// A NEW value with `value` stored at `path`; the input is
+// not modified. Missing intermediate containers are created
+// (object, or array when the next segment is an index); an
+// array index equal to the length appends. The empty path
+// replaces the root. None when: the path is malformed, an
+// existing scalar blocks the way, an object segment meets an
+// array (or the reverse), or an index skips past the end.
+// A `null` root/intermediate is treated as "not there yet"
+// and replaced by the needed container.
+pulse jsonext_set_path(v: ref Json, path: str, value: ref Json) -> Option<Json> {
+    atom parsed = jsonextx_parse_path(path)
+    probe parsed {
+        diverge Option.Some(segs) -> { return jsonextx_set_at(v, segs, 0, value) }
+        diverge Option.None -> { return Option.None }
+    }
+    return Option.None
+}
+
+// A NEW value with the entry at `path` removed (object key
+// deleted, array element removed and later elements shifted
+// down). None when the path is malformed, empty (the root
+// cannot be removed), or does not resolve.
+pulse jsonext_remove_path(v: ref Json, path: str) -> Option<Json> {
+    atom parsed = jsonextx_parse_path(path)
+    probe parsed {
+        diverge Option.Some(segs) -> {
+            if jsonextx_path_len(segs) == 0 { return Option.None }
+            return jsonextx_remove_at(v, segs, 0)
+        }
+        diverge Option.None -> { return Option.None }
+    }
+    return Option.None
+}
+
+// ------------------------------------------------------------ private helpers
+
+pulse jsonextx_parse_path(path: str) -> Option<JsonextPath> {
+    atom names: Vec<str> = spawn Vec<str> { }
+    atom flags: Vec<bool> = spawn Vec<bool> { }
+    atom n = path.len()
+    shadow i = 0
+    shadow need_segment = true
+    while i < n {
+        atom b = cast(path.byte_at(i), int)
+        if b == 91 {
+            // '[' bracket segment
+            i += 1
+            if i >= n { return Option.None }
+            atom b2 = cast(path.byte_at(i), int)
+            if b2 == 34 {
+                // quoted key
+                i += 1
+                shadow key = ""
+                shadow closed = false
+                while i < n && !closed {
+                    atom c = cast(path.byte_at(i), int)
+                    if c == 34 {
+                        closed = true
+                        i += 1
+                    } elif c == 92 {
+                        if i + 1 >= n { return Option.None }
+                        atom esc = cast(path.byte_at(i + 1), int)
+                        if esc == 34 { key = key + "\"" }
+                        elif esc == 92 { key = key + "\\" }
+                        else { return Option.None }
+                        i += 2
+                    } else {
+                        key = key + path.slice(i, i + 1)
+                        i += 1
+                    }
+                }
+                if !closed { return Option.None }
+                if i >= n || cast(path.byte_at(i), int) != 93 { return Option.None }
+                i += 1
+                names.push(key)
+                flags.push(false)
+            } else {
+                // digits index
+                shadow digits = ""
+                while i < n {
+                    atom d = cast(path.byte_at(i), int)
+                    if d >= 48 && d <= 57 {
+                        digits = digits + path.slice(i, i + 1)
+                        i += 1
+                    } else {
+                        break
+                    }
+                }
+                if digits.len() == 0 { return Option.None }
+                if i >= n || cast(path.byte_at(i), int) != 93 { return Option.None }
+                i += 1
+                names.push(digits)
+                flags.push(true)
+            }
+            need_segment = false
+        } elif b == 46 {
+            // '.' separator: a name must follow
+            if need_segment { return Option.None }
+            i += 1
+            if i >= n { return Option.None }
+            atom nb = cast(path.byte_at(i), int)
+            if nb == 46 || nb == 91 { return Option.None }
+            shadow name = ""
+            while i < n {
+                atom c2 = cast(path.byte_at(i), int)
+                if c2 == 46 || c2 == 91 { break }
+                name = name + path.slice(i, i + 1)
+                i += 1
+            }
+            names.push(name)
+            flags.push(false)
+            need_segment = false
+        } else {
+            // bare name: only as the first segment
+            if !need_segment { return Option.None }
+            shadow name2 = ""
+            while i < n {
+                atom c3 = cast(path.byte_at(i), int)
+                if c3 == 46 || c3 == 91 { break }
+                name2 = name2 + path.slice(i, i + 1)
+                i += 1
+            }
+            if name2.len() == 0 { return Option.None }
+            names.push(name2)
+            flags.push(false)
+            need_segment = false
+        }
+    }
+    return Option.Some(spawn JsonextPath { names: names, is_index: flags })
+}
+
+// Is `name` all digits (a bare numeric segment)?
+pulse jsonextx_is_digits(name: str) -> bool {
+    if name.len() == 0 { return false }
+    shadow i = 0
+    while i < name.len() {
+        atom b = cast(name.byte_at(i), int)
+        if b < 48 || b > 57 { return false }
+        i += 1
+    }
+    return true
+}
+
+pulse jsonextx_segment_index(name: str) -> Option<int> {
+    atom r = str_parse_int(name)
+    probe r {
+        diverge Result.Ok(n) -> {
+            if n < 0 { return Option.None }
+            return Option.Some(n)
+        }
+        diverge Result.Err(msg) -> { return Option.None }
+    }
+    return Option.None
+}
+
+pulse jsonextx_get_at(v: ref Json, segs: JsonextPath, at: int) -> Option<Json> {
+    if at >= segs.names.len() {
+        return Option.Some(v)
+    }
+    atom name = segs.names.get(at)
+    atom bracket_index = segs.is_index.get(at)
+    if json_is_array(v) {
+        if !bracket_index && !jsonextx_is_digits(name) { return Option.None }
+        atom idx = jsonextx_segment_index(name)
+        probe idx {
+            diverge Option.Some(i) -> {
+                atom child = json_at(v, i)
+                probe child {
+                    diverge Option.Some(c) -> { return jsonextx_get_at(c, segs, at + 1) }
+                    diverge Option.None -> { return Option.None }
+                }
+            }
+            diverge Option.None -> { return Option.None }
+        }
+        return Option.None
+    }
+    if json_is_object(v) {
+        if bracket_index { return Option.None }
+        atom child2 = json_get(v, name)
+        probe child2 {
+            diverge Option.Some(c2) -> { return jsonextx_get_at(c2, segs, at + 1) }
+            diverge Option.None -> { return Option.None }
+        }
+        return Option.None
+    }
+    return Option.None
+}
+
+// The empty container a segment needs around it.
+pulse jsonextx_container_for(segs: JsonextPath, at: int) -> Json {
+    if segs.is_index.get(at) {
+        return json_array_empty()
+    }
+    if jsonextx_is_digits(segs.names.get(at)) {
+        // Ambiguous bare number: an array is the useful guess
+        // for a container we are creating from nothing.
+        return json_array_empty()
+    }
+    return json_object_empty()
+}
+
+pulse jsonextx_set_at(v: ref Json, segs: JsonextPath, at: int, value: ref Json) -> Option<Json> {
+    if at >= segs.names.len() {
+        return Option.Some(value)
+    }
+    shadow cur: Json = v
+    if json_is_null(cur) {
+        cur = jsonextx_container_for(segs, at)
+    }
+    atom name = segs.names.get(at)
+    atom bracket_index = segs.is_index.get(at)
+    if json_is_array(cur) {
+        if !bracket_index && !jsonextx_is_digits(name) { return Option.None }
+        atom idx = jsonextx_segment_index(name)
+        probe idx {
+            diverge Option.Some(i) -> {
+                atom len_opt = json_len(cur)
+                shadow len = 0
+                probe len_opt {
+                    diverge Option.Some(l) -> { len = l }
+                    diverge Option.None -> { len = 0 }
+                }
+                if i > len { return Option.None }
+                shadow child: Json = Json.Null
+                if i < len {
+                    child = jsonextx_at_or_null(cur, i)
+                }
+                atom next = jsonextx_set_at(child, segs, at + 1, value)
+                probe next {
+                    diverge Option.Some(nv) -> { return Option.Some(jsonextx_arr_with(cur, i, nv)) }
+                    diverge Option.None -> { return Option.None }
+                }
+            }
+            diverge Option.None -> { return Option.None }
+        }
+        return Option.None
+    }
+    if json_is_object(cur) {
+        if bracket_index { return Option.None }
+        shadow child2: Json = Json.Null
+        if json_has(cur, name) {
+            child2 = jsonextx_get_or_null(cur, name)
+        }
+        atom next2 = jsonextx_set_at(child2, segs, at + 1, value)
+        probe next2 {
+            diverge Option.Some(nv2) -> { return json_set(cur, name, nv2) }
+            diverge Option.None -> { return Option.None }
+        }
+        return Option.None
+    }
+    return Option.None
+}
+
+pulse jsonextx_remove_at(v: ref Json, segs: JsonextPath, at: int) -> Option<Json> {
+    atom name = segs.names.get(at)
+    atom bracket_index = segs.is_index.get(at)
+    atom last = at == segs.names.len() - 1
+    if json_is_array(v) {
+        if !bracket_index && !jsonextx_is_digits(name) { return Option.None }
+        atom idx = jsonextx_segment_index(name)
+        probe idx {
+            diverge Option.Some(i) -> {
+                atom child = json_at(v, i)
+                probe child {
+                    diverge Option.Some(c) -> {
+                        if last {
+                            return Option.Some(jsonextx_arr_without(v, i))
+                        }
+                        atom next = jsonextx_remove_at(c, segs, at + 1)
+                        probe next {
+                            diverge Option.Some(nv) -> { return Option.Some(jsonextx_arr_with(v, i, nv)) }
+                            diverge Option.None -> { return Option.None }
+                        }
+                    }
+                    diverge Option.None -> { return Option.None }
+                }
+            }
+            diverge Option.None -> { return Option.None }
+        }
+        return Option.None
+    }
+    if json_is_object(v) {
+        if bracket_index { return Option.None }
+        if !json_has(v, name) { return Option.None }
+        if last {
+            return Option.Some(jsonextx_remove_key(v, name))
+        }
+        atom child2 = jsonextx_get_or_null(v, name)
+        atom next2 = jsonextx_remove_at(child2, segs, at + 1)
+        probe next2 {
+            diverge Option.Some(nv2) -> { return json_set(v, name, nv2) }
+            diverge Option.None -> { return Option.None }
+        }
+        return Option.None
+    }
+    return Option.None
+}
+
+pulse jsonextx_at_or_null(v: ref Json, i: int) -> Json {
+    atom got = json_at(v, i)
+    probe got {
+        diverge Option.Some(c) -> { return c }
+        diverge Option.None -> { return Json.Null }
+    }
+    return Json.Null
+}
+
+// Array copy with element `i` replaced, or appended when
+// `i` equals the length. Callers guarantee `i` is in range.
+pulse jsonextx_arr_with(v: ref Json, i: int, value: ref Json) -> Json {
+    probe v {
+        diverge Json.Arr(items) -> { return jsonextx_arr_with_items(items, i, value) }
+    }
+    return v
+}
+
+pulse jsonextx_arr_with_items(items: ref Vec<Json>, i: int, value: ref Json) -> Json {
+    atom out: Vec<Json> = spawn Vec<Json> { }
+    shadow k = 0
+    while k < items.len() {
+        if k == i {
+            out.push(value)
+        } else {
+            atom el = items.get(k)
+            out.push(el)
+        }
+        k += 1
+    }
+    if i == items.len() {
+        out.push(value)
+    }
+    return Json.Arr(out)
+}
+
+pulse jsonextx_arr_without(v: ref Json, i: int) -> Json {
+    probe v {
+        diverge Json.Arr(items) -> { return jsonextx_arr_without_items(items, i) }
+    }
+    return v
+}
+
+pulse jsonextx_arr_without_items(items: ref Vec<Json>, i: int) -> Json {
+    atom out: Vec<Json> = spawn Vec<Json> { }
+    shadow k = 0
+    while k < items.len() {
+        if k != i {
+            atom el = items.get(k)
+            out.push(el)
+        }
+        k += 1
+    }
+    return Json.Arr(out)
+}
+
+pulse jsonextx_path_len(segs: JsonextPath) -> int { return segs.names.len() }
