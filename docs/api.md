@@ -173,3 +173,7 @@ Pretty-print with `width` spaces per level (clamped to 0..8; width 0
 still breaks lines). Sorted keys, one element per line, empty
 containers as `[]` / `{}`. For the standard two-space form prefer the
 stdlib `json_stringify_pretty`.
+
+## New in 0.1.1
+
+- `jsonext_get_path_float_or` — see the source comments in `src/lib.xh` for the exact signature and semantics. Requires XPhage 0.1.1.

@@ -174,3 +174,21 @@ pulse jsonextx_pretty(v: ref Json, width: int, depth: int) -> str {
     }
     return json_stringify(v)
 }
+
+// Float at a path, or fallback when absent / not a number.
+pulse jsonext_get_path_float_or(v: ref Json, path: str, fallback: float) -> float {
+    probe jsonext_get_path_float(v, path) {
+        diverge Option.Some(n) -> { return n }
+        diverge Option.None -> { return fallback }
+    }
+    return fallback
+}
+
+// True when a path exists and holds JSON null.
+pulse jsonext_is_null_path(v: ref Json, path: str) -> bool {
+    probe jsonext_get_path(v, path) {
+        diverge Option.Some(child) -> { return json_is_null(child) }
+        diverge Option.None -> { return false }
+    }
+    return false
+}

@@ -4,7 +4,7 @@
 
 [package]
 name        = "json"
-version     = "0.1.0"
+version     = "0.1.1"
 description = "Path access, deep merge, merge-patch and query helpers extending the XPhage standard library Json type"
 authors     = ["AeonCoreX"]
 license     = "AGPL-3.0"
@@ -13,7 +13,7 @@ repository  = "https://github.com/AeonCoreX-Lab/json"
 homepage    = "https://github.com/AeonCoreX-Lab/json"
 keywords    = ["json", "path", "merge", "patch", "query", "data"]
 publisher   = "AeonCoreX-Lab"
-xphage_min  = "0.1.0"
+xphage_min  = "0.1.1"
 
 [lib]
 path = "src/lib.xh"

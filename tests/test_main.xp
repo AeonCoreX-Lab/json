@@ -169,7 +169,9 @@ pulse main() -> int {
     check_str(t, jsonext_stringify_pretty_indent(small, 2), json_stringify_pretty(small), "pretty indent 2 matches stdlib")
     check_str(t, jsonext_stringify_pretty_indent(must_parse("{\"a\":{}}"), 2), "{\n  \"a\": {}\n}", "pretty empty object")
 
-    beam f"json tests: {t.total} checks, {t.failed} failures"
+    check(t, jsonext_get_path_float_or(small, "missing", 1.5) == 1.5, "float_or fallback")
+    check(t, !jsonext_is_null_path(small, "a"), "is_null_path false")
+        beam f"json tests: {t.total} checks, {t.failed} failures"
     if t.failed > 0 {
         return 1
     }
