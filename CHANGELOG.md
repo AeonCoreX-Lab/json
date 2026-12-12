@@ -16,6 +16,8 @@ at release time fails the release preflight, so keep it current.
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-12
+
 ### Added
 
 - New helpers in 0.1.1: `jsonext_get_path_float_or` and companions (see API docs),
